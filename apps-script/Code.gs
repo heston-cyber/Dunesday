@@ -41,6 +41,10 @@ function doPost(e) {
 
   try {
     if (req.action === 'score') return arcadeScore_(req);
+    // a link code is not a phone: it can only be handed in with 'adopt', never used as a key
+    if (cleanKey_(req.token).indexOf(GIFT_PREFIX) === 0) {
+      return json_({ ok: false, error: 'bad_request', message: 'This browser is missing its seat key. Reload the page and try again.' });
+    }
     if (req.action === 'tickets') return tickets_(cleanKey_(req.token));
     const sh = getSheet_();
     const token = cleanKey_(req.token);
@@ -121,7 +125,10 @@ function doPost(e) {
       if (!seat) return fail_('bad_seat', 'That seat isn\u2019t one of ours.', rows, token);
       // the admin saw who sat where; if that changed since, stop rather than move the wrong person
       const stale = function (r, expect) {
-        return expect !== undefined && expect !== null && String(r.name) !== cleanName_(expect);
+        if (expect === undefined || expect === null) return false;
+        // phones show at most 30 characters of a name, so a longer name typed in the sheet matches by its start
+        const have = sameName_(r.name), saw = sameName_(expect);
+        return !(have === saw || (String(expect).length >= 30 && have.indexOf(saw) === 0));
       };
       if (stale(seat, req.expect)) return fail_('changed', seat.seat + ' changed since you looked. Check the seats and try again.', rows, token);
 
@@ -377,6 +384,10 @@ function write_(sh, r, name, key, when) {
 
 function cleanName_(v) {
   return String(v || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 30);
+}
+
+function sameName_(v) {
+  return String(v || '').replace(/\s+/g, ' ').trim();
 }
 
 function cleanKey_(v) {

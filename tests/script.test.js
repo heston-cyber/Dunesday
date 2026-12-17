@@ -155,3 +155,22 @@ test('T12 names that look like formulas are stored as text', () => {
   admin(run, { op: 'give', seat: 'I10', name: '=IMPORTXML(1)' });
   assert.strictEqual(seatOf(run.get(ADMIN), 'I10').name, '=IMPORTXML(1)');
 });
+
+test('T13 a link code cannot be used as a phone key (no ticket, no claim) before it is opened', () => {
+  const run = setup();
+  const link = admin(run, { op: 'give', seat: 'I10', name: 'Brayden' }).link;
+  assert.strictEqual(run.post({ action: 'tickets', token: link }).ok, false);
+  assert.strictEqual(run.post({ action: 'claim', token: link, film: 'dune', seat: 'I11', name: 'X' }).ok, false);
+  assert.strictEqual(run.post({ action: 'release', token: link, film: 'dune', seat: 'I10' }).ok, false);
+  assert.strictEqual(rowOf(run, 'I10')[2], 'Brayden');
+});
+
+test('T14 a long or oddly spaced name typed in the Sheet can still be moved', () => {
+  const run = setup();
+  const long = 'Bartholomew  Maximilian Fitzgerald-Worthington III';
+  run.book.getSheetByName('Seats').cells[4][2] = long;   // I12, typed by hand
+  const shown = seatOf(run.get(ADMIN), 'I12').name;
+  const r = admin(run, { op: 'move', seat: 'I12', expect: shown.trim().slice(0, 30), to: 'I11', expectTo: '' });
+  assert.ok(r.ok, r.message);
+  assert.strictEqual(seatOf(run.get(GUEST), 'I11').mine, true);
+});
