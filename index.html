@@ -277,6 +277,8 @@ h2{font-family:var(--display);font-weight:var(--dweight);text-transform:var(--dc
 .ed-status.you{color:var(--ink);font-weight:600}
 .ed-q{margin:8px 0 0;font-size:16px}
 .ed-form{display:flex;gap:8px;margin-top:10px}
+.ed-form.ed-col{flex-direction:column}
+select.ed-input{appearance:auto}
 .ed-input{flex:1;min-width:0;font:inherit;font-size:17px;padding:11px 12px;border-radius:2px;border:1.5px solid var(--line);background:var(--black);color:var(--ink)}
 .ed-input:focus{outline:none;border-color:var(--accent)}
 .ed-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
@@ -2912,6 +2914,9 @@ let MOVIES = [], moviesStatus = "loading";
 let seats = {}, seatStatus = MODE === "none" ? "ok" : "loading";
 let route = { view: "home" };
 let selected = null, moveFrom = null, busy = false, lastLoad = 0;
+/* admin phones (the Sheet's Admins tab) can move, swap, rename, open up or give away anyone's seat */
+let isAdmin = false, adminMove = false, giving = null, lastLink = null, lastSent = null;
+function admin(){ return MODE === "api" && (isAdmin || !!(TIX && TIX.admin)); }
 const qty = {};
 const SEAT_CACHE = "seats.cache.v1";
 let haveSeatData = false;
@@ -3020,10 +3025,23 @@ function applyList(list){
     const m = MOVIES.find(x => x.id === String(s.film || "").toLowerCase());
     const id = String(s.seat || "").toUpperCase();
     const name = String(s.name || "").trim().slice(0, 30);
-    if (m && name && hasSeat(m, id)) seats[m.id][id] = { name: name, mine: !!s.mine };
+    if (m && name && hasSeat(m, id)) seats[m.id][id] = { name: name, mine: !!s.mine, owner: s.owner ? String(s.owner) : "", link: s.link ? String(s.link) : "" };
   }
   const m = current();
-  if (moveFrom && (!m || !mine(m, moveFrom))) moveFrom = null;
+  if (moveFrom && (!m || !(adminMove ? nm(m, moveFrom) : mine(m, moveFrom)))) { moveFrom = null; adminMove = false; }
+  if (giving && (!m || !hasSeat(m, giving))) giving = null;
+}
+function mineMap(){
+  const o = {};
+  for (const m of MOVIES) o[m.id] = Object.keys(seats[m.id] || {}).filter(x => seats[m.id][x].mine).sort();
+  return o;
+}
+function seatChangeNote(a, b){
+  for (const m of MOVIES) {
+    if (isPast(m) || (a[m.id] || []).join() === (b[m.id] || []).join()) continue;
+    return b[m.id].length ? "Your seat for " + m.title + " is now " + seatList(b[m.id]) : "You no longer have a seat for " + m.title;
+  }
+  return "";
 }
 
 function parseCSV(t){
@@ -3062,8 +3080,14 @@ async function loadSeats(){
       const res = await fetch(withParam(withParam(API, "token", TOKEN), "t", Date.now()), { cache: "no-store" });
       const data = await res.json();
       if (!data || !data.ok) throw new Error("bad");
+      isAdmin = !!data.admin;
+      const before = haveSeatData ? mineMap() : null;
       applyList(data.seats);
       cacheSeats(data.seats);
+      if (before) {
+        const note = seatChangeNote(before, mineMap());
+        if (note) { seatsMoved = true; toast(note); if (tixEl) closeTickets(); }
+      }
       if ("arcade" in data && window.HMNArcade) window.HMNArcade.setTop(data.arcade);
       haveSeatData = true;
     } else {
@@ -3080,8 +3104,10 @@ async function loadSeats(){
     seatStatus = haveSeatData ? "ok" : "error";
   }
   if (!typing()) render();
-  maybeTickets(false);
+  maybeTickets(seatsMoved);   // seats changed under this phone: fetch its door ticket now
+  seatsMoved = false;
 }
+let seatsMoved = false;
 
 async function send(payload, okMsg){
   const m = current();
@@ -3091,6 +3117,8 @@ async function send(payload, okMsg){
   try {
     const res = await fetch(API, { method: "POST", body: JSON.stringify(Object.assign({ token: TOKEN, film: m.id }, payload)) });
     const data = await res.json();
+    lastSent = data;
+    if (data && "admin" in data) isAdmin = !!data.admin;
     if (data && data.seats) { applyList(data.seats); cacheSeats(data.seats); haveSeatData = true; seatStatus = "ok"; lastLoad = Date.now(); }
     if (data && "arcade" in data && window.HMNArcade) window.HMNArcade.setTop(data.arcade);
     if (data && data.ok) { ok = true; if (okMsg) toast(okMsg); maybeTickets(true); }
@@ -3335,6 +3363,8 @@ function editorHTML(m){
     return seatHead(selected, '<span class="ed-name' + (name ? '' : ' open') + '">' + (name ? esc(name) : 'Open seat') + '</span>');
   }
 
+  if (admin()) { const a = adminEditorHTML(m, dis, label); if (a) return a; }
+
   if (moveFrom) {
     const who = nm(m, moveFrom);
     if (!selected || selected === moveFrom || !hasSeat(m, selected)) {
@@ -3361,7 +3391,8 @@ function editorHTML(m){
     return seatHead(selected, '<span class="ed-status">Open</span>') +
       '<div class="ed-form"><input id="ed-in" class="ed-input" type="text" value="' + esc(myName) + '" placeholder="Your name" maxlength="30" autocomplete="name" autocapitalize="words" spellcheck="false" enterkeyhint="done" aria-label="Name for seat ' + selected + '"' + dis + '>' +
       '<button type="button" class="btn" data-act="claim"' + dis + '>' + label('Claim seat') + '</button></div>' +
-      '<p class="ed-meta">Picking for someone else? Type their name instead.</p>';
+      '<p class="ed-meta">Picking for someone else? Type their name instead.</p>' +
+      (admin() ? '<div class="ed-actions"><button type="button" class="btnq" data-act="adgive"' + dis + '>Give to someone (send a link)</button></div>' : '');
   }
 
   if (mine(m, selected)) {
@@ -3375,6 +3406,86 @@ function editorHTML(m){
 
   return seatHead(selected, '<span class="ed-name">' + esc(name) + '</span>') +
     '<p class="ed-meta">Taken. Ask ' + esc(ORGANIZER) + ' if this needs to change.</p>';
+}
+
+/* ---------- admin: move, swap, rename, open up, give away ---------- */
+function claimUrl(code){ return location.origin + location.pathname + "#/claim/" + code; }
+function people(){   // everyone who holds a seat on any night, grouped by phone
+  const by = {};
+  for (const m of MOVIES) for (const id of Object.keys(seats[m.id] || {})) {
+    const x = seats[m.id][id];
+    if (!x.owner) continue;
+    (by[x.owner] = by[x.owner] || []);
+    if (by[x.owner].indexOf(x.name) === -1) by[x.owner].push(x.name);
+  }
+  return Object.keys(by).map(o => ({ owner: o, names: by[o] })).sort((a, b) => a.names[0].localeCompare(b.names[0]));
+}
+function samePhone(m, s){
+  const o = (info(m, s) || {}).owner;
+  if (!o) return [];
+  return seatIds(m).filter(x => x !== s && info(m, x) && info(m, x).owner === o).map(x => x + " " + short(nm(m, x)));
+}
+function adminEditorHTML(m, dis, label){
+  if (lastLink && lastLink.film === m.id) {
+    const url = claimUrl(lastLink.code);
+    const sms = "sms:?&body=" + encodeURIComponent("Your seat for " + m.title + " is " + lastLink.seat + ". Open this to put it on your phone: " + url);
+    return seatHead(lastLink.seat, '<span class="ed-name">' + esc(lastLink.name) + '</span>') +
+      '<p class="ed-q">Text ' + esc(short(lastLink.name)) + ' this link. Opening it puts ' + lastLink.seat + ' and its ticket on their phone.</p>' +
+      '<div class="ed-form"><input class="ed-input" id="ad-link" type="text" readonly value="' + esc(url) + '" aria-label="Link for ' + esc(lastLink.name) + '"></div>' +
+      '<div class="ed-actions"><button type="button" class="btn" data-act="copy" data-text="' + esc(url) + '">Copy link</button>' +
+      '<a class="btnq" href="' + esc(sms) + '">Text it</a>' +
+      '<button type="button" class="btnq" data-act="adlinkdone">Done</button></div>';
+  }
+
+  if (giving && hasSeat(m, giving)) {
+    const cur = nm(m, giving);
+    const opts = people().map(p => '<option value="' + esc(p.owner) + '" data-name="' + esc(p.names[0]) + '">' + esc(p.names.slice(0, 3).join(" / ")) + '</option>').join("");
+    return seatHead(giving, cur ? '<span class="ed-name">' + esc(cur) + '</span>' : '<span class="ed-status">Open</span>') +
+      '<p class="ed-q">Give ' + giving + ' to</p>' +
+      '<div class="ed-form ed-col"><select id="ad-who" class="ed-input" aria-label="Who gets ' + giving + '"' + dis + '>' +
+      '<option value="">Someone new (you get a link to text them)</option>' + opts + '</select>' +
+      '<input id="ad-name" class="ed-input" type="text" placeholder="Their name" maxlength="30" autocapitalize="words" spellcheck="false" enterkeyhint="done" aria-label="Their name"' + dis + '></div>' +
+      '<div class="ed-actions"><button type="button" class="btn" data-act="adgivego"' + dis + '>' + label('Give seat') + '</button>' +
+      '<button type="button" class="btnq" data-act="adcancel"' + dis + '>Cancel</button></div>' +
+      (cur ? '<p class="ed-meta">' + esc(cur) + ' loses ' + giving + ' and its ticket.</p>' : '');
+  }
+
+  if (moveFrom && adminMove) {
+    const who = nm(m, moveFrom);
+    if (!selected || selected === moveFrom || !hasSeat(m, selected)) {
+      return '<p class="ed-hint strong">Tap the seat to move ' + esc(who) + ' to. Tap a taken seat to swap them.</p>' +
+        '<div class="ed-actions"><button type="button" class="btnq" data-act="cancelmove"' + dis + '>Cancel</button></div>';
+    }
+    const other = nm(m, selected);
+    return seatHead(selected, other ? '<span class="ed-name">' + esc(other) + '</span>' : '<span class="ed-status">Open</span>') +
+      '<p class="ed-q">' + (other ? 'Swap ' + esc(who) + ' (' + moveFrom + ') and ' + esc(other) + ' (' + selected + ')?' : 'Move ' + esc(who) + ' from ' + moveFrom + ' to ' + selected + '?') + '</p>' +
+      '<div class="ed-actions"><button type="button" class="btn" data-act="admove"' + dis + '>' + label(other ? 'Swap seats' : 'Move here') + '</button>' +
+      '<button type="button" class="btnq" data-act="cancelmove"' + dis + '>Cancel</button></div>' +
+      '<p class="ed-meta">Their phones and tickets update on their own.</p>';
+  }
+
+  if (!selected || !hasSeat(m, selected) || moveFrom) return "";
+  const name = nm(m, selected);
+  if (!name) return "";   // open seat: the normal claim form, plus "Give to someone" (added below)
+
+  const i = info(m, selected), same = samePhone(m, selected);
+  const who = i.link ? 'Waiting for ' + esc(short(name)) + ' to open their link.'
+    : i.mine ? 'Held by this phone' + (same.length ? ', with ' + esc(same.join(", ")) : '') + '.'
+    : same.length ? 'Same phone as ' + esc(same.join(", ")) + '.' : '';
+  return seatHead(selected, '<span class="ed-name">' + esc(name) + '</span>' + (i.mine ? '<span class="ed-status you">Yours</span>' : '')) +
+    '<div class="ed-form"><input id="ed-in" class="ed-input" type="text" value="' + esc(name) + '" maxlength="30" autocapitalize="words" spellcheck="false" enterkeyhint="done" aria-label="Name for seat ' + selected + '"' + dis + '>' +
+    '<button type="button" class="btn" data-act="adrename"' + dis + '>' + label('Save name') + '</button></div>' +
+    '<div class="ed-actions"><button type="button" class="btnq" data-act="admovestart"' + dis + '>Move or swap</button>' +
+    '<button type="button" class="btnq" data-act="adgive"' + dis + '>Give to someone else</button>' +
+    '<button type="button" class="btnq" data-act="adopen"' + dis + '>Open up seat</button>' +
+    (i.link ? '<button type="button" class="btnq" data-act="copy" data-text="' + esc(claimUrl(i.link)) + '">Copy their link</button>' : '') +
+    (i.mine && m.price ? '<button type="button" class="btnq" data-act="jump" data-to="tickets"' + dis + '>Pay ' + money(m.price) + '</button>' : '') + '</div>' +
+    '<p class="ed-meta">' + (who ? who + ' ' : '') + 'Admin: changes show on their phone and ticket on their own.</p>';
+}
+
+async function adminSend(body, okMsg){
+  const ok = await send(Object.assign({ action: "admin" }, body), okMsg);
+  return ok ? (lastSent || {}) : null;
 }
 
 function seatXs(m, row){   // where each seat of a row sits across the auditorium, from the map
@@ -3605,7 +3716,7 @@ function whoSecHTML(m){
   let s = '<section class="sec" id="who" aria-labelledby="who-h"><header class="sec-h"><h2 id="who-h">Who\u2019s in</h2><p>' +
     (seatStatus === "loading" ? 'Loading\u2026' : taken + ' of ' + total + ' taken') + '</p></header>';
   if (seatStatus === "error") s += '<p class="ro-note">The seat list didn\u2019t load. Refresh the page to try again.</p>';
-  else if (MODE === "api") s += '<p class="ro-note">Tap any open seat to claim it. This phone can move or give up the seats it picks.</p>';
+  else if (MODE === "api") s += '<p class="ro-note">' + (admin() ? 'Admin: tap anyone\u2019s seat to move, swap, rename, give away or open it up.' : 'Tap any open seat to claim it. This phone can move or give up the seats it picks.') + '</p>';
   s += '<ul class="lines">' + seatIds(m).map(seat => {
     const name = nm(m, seat), you = mine(m, seat);
     return '<li class="seatline' + (selected === seat ? ' sel' : '') + '" data-row="' + seat + '"><button type="button" class="sl-btn" data-act="pick" data-seat="' + seat + '" data-scroll="1">' +
@@ -3714,7 +3825,32 @@ function renderPay(){
 
 function parseRoute(){
   const h = decodeURIComponent(location.hash.replace(/^#\/?/, "")).toLowerCase().replace(/\/+$/, "");
+  if (/^claim\/[a-z0-9-]+$/.test(h)) return { view: "claim", code: h.slice(6) };
   return h ? { view: "movie", id: h } : { view: "home" };
+}
+
+/* a link an admin texted: the seats it holds become this phone's */
+async function openLink(code){
+  route = { view: "home" };
+  try { history.replaceState(null, "", location.pathname + location.search + "#/"); } catch(e){}
+  render();
+  if (MODE !== "api") return;
+  try {
+    const res = await fetch(API, { method: "POST", body: JSON.stringify({ action: "adopt", token: TOKEN, code: code }) });
+    const data = await res.json();
+    if (data && "admin" in data) isAdmin = !!data.admin;
+    if (data && data.seats) { applyList(data.seats); cacheSeats(data.seats); haveSeatData = true; seatStatus = "ok"; lastLoad = Date.now(); }
+    if (data && data.ok && data.adopted && data.adopted.length) {
+      const a = data.adopted[0], m = MOVIES.find(x => x.id === a.film);
+      if (!myName) { myName = a.name; lsSet(NAME_KEY, a.name); }
+      location.hash = "#/" + a.film;
+      toast("You\u2019re in " + seatList(data.adopted.filter(x => x.film === a.film).map(x => x.seat)) + (m ? " for " + m.title : ""));
+      maybeTickets(true);
+    } else toast((data && data.message) || "That link didn\u2019t work. Ask " + ORGANIZER + " to send it again.");
+  } catch(e) {
+    toast("Couldn\u2019t reach the seat list. Check your connection and open the link again.");
+  }
+  render();
 }
 
 /* ---------- interaction ---------- */
@@ -3759,6 +3895,7 @@ function updateSel(){
 function pick(seat, fromRoster){
   const m = current();
   if (!m || !hasSeat(m, seat) || busy) return;
+  lastLink = null; giving = null;   // tapping another seat leaves the admin's link or give panel
   selected = (selected === seat && !moveFrom) ? null : seat;
   updateSel();
   if (fromRoster) {
@@ -3798,6 +3935,39 @@ async function doMove(){
   if (ok) { moveFrom = null; render(); }
 }
 
+async function adMove(){
+  const m = current(), from = moveFrom, to = selected;
+  if (!m || !from || !to) return;
+  const a = nm(m, from), b = nm(m, to);
+  const r = await adminSend({ op: "move", seat: from, expect: a, to: to, expectTo: b }, b ? "Swapped " + short(a) + " and " + short(b) : short(a) + " moved to " + to);
+  if (r) { moveFrom = null; adminMove = false; selected = to; render(); }
+}
+async function adOpen(){
+  const m = current(), seat = selected, name = nm(m, seat);
+  if (!m || !seat || !window.confirm("Open up " + seat + "? " + name + " loses the seat and its ticket.")) return;
+  await adminSend({ op: "open", seat: seat, expect: name }, seat + " is open again");
+}
+async function adRename(){
+  const m = current(), seat = selected, i = document.getElementById("ed-in");
+  const name = i ? i.value.trim().slice(0, 30) : "";
+  if (!m || !seat) return;
+  if (!name) { toast("Type a name, or use Open up seat"); return; }
+  if (i) i.blur();
+  await adminSend({ op: "rename", seat: seat, expect: nm(m, seat), name: name }, "Name saved");
+}
+async function adGive(){
+  const m = current(), seat = giving;
+  const w = document.getElementById("ad-who"), n = document.getElementById("ad-name");
+  const owner = w ? w.value : "", name = n ? n.value.trim().slice(0, 30) : "";
+  if (!m || !seat) return;
+  if (!name) { toast("Type their name first"); if (n) n.focus(); return; }
+  const r = await adminSend({ op: "give", seat: seat, expect: nm(m, seat), name: name, owner: owner || undefined }, owner ? name + " has " + seat : "");
+  if (!r) return;
+  giving = null; selected = seat;
+  if (r.link) lastLink = { film: m.id, seat: seat, name: name, code: r.link };
+  render();
+}
+
 function setNav(open){
   appEl.classList.toggle("nav-open", open);
   const btn = document.getElementById("menu-btn");
@@ -3816,7 +3986,15 @@ appEl.addEventListener("click", async e => {
   else if (act === "rename") rename();
   else if (act === "release") release();
   else if (act === "move") { moveFrom = selected; selected = null; render(); }
-  else if (act === "cancelmove") { selected = moveFrom; moveFrom = null; render(); }
+  else if (act === "cancelmove") { selected = moveFrom; moveFrom = null; adminMove = false; render(); }
+  else if (act === "admovestart") { moveFrom = selected; adminMove = true; selected = null; render(); }
+  else if (act === "admove") adMove();
+  else if (act === "adopen") adOpen();
+  else if (act === "adrename") adRename();
+  else if (act === "adgive") { giving = selected; lastLink = null; renderEditor(); const w = document.getElementById("ad-name"); if (w) w.focus(); }
+  else if (act === "adgivego") adGive();
+  else if (act === "adcancel") { giving = null; renderEditor(); }
+  else if (act === "adlinkdone") { lastLink = null; renderEditor(); }
   else if (act === "domove") doMove();
   else if (act === "copylist") copyList();
   else if (act === "showtix") showTickets(t, t.hasAttribute("data-all"));
@@ -3832,16 +4010,24 @@ appEl.addEventListener("click", async e => {
   }
 });
 
+appEl.addEventListener("change", e => {
+  if (!e.target || e.target.id !== "ad-who") return;
+  const o = e.target.selectedOptions && e.target.selectedOptions[0], n = document.getElementById("ad-name");
+  if (n) n.value = o && o.value ? o.getAttribute("data-name") || "" : "";
+});
+
 appEl.addEventListener("keydown", e => {
   if (e.key === "Escape" && appEl.classList.contains("nav-open")) { setNav(false); return; }
   if (e.key !== "Enter" || !e.target || e.target.id !== "ed-in") return;
   e.preventDefault();
   const m = current();
-  if (m && nm(m, selected) && mine(m, selected)) rename(); else claim();
+  if (m && admin() && nm(m, selected)) adRename();
+  else if (m && nm(m, selected) && mine(m, selected)) rename(); else claim();
 });
 
 window.addEventListener("hashchange", () => {
-  route = parseRoute(); selected = null; moveFrom = null;
+  route = parseRoute(); selected = null; moveFrom = null; adminMove = false; giving = null; lastLink = null;
+  if (route.view === "claim") { openLink(route.code); return; }
   closeTickets();
   setNav(false);
   render();
@@ -3852,7 +4038,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && MODE !== "none" && !busy && Date.now() - lastLoad > 15000) loadSeats();
 });
 setInterval(() => {
-  if (MODE === "api" && document.visibilityState === "visible" && !busy && !typing() && Date.now() - lastLoad > 30000) loadSeats();
+  if (MODE === "api" && document.visibilityState === "visible" && !busy && !typing() && Date.now() - lastLoad > 20000) loadSeats();
 }, 5000);
 
 /* ---------- start ---------- */
@@ -3863,6 +4049,7 @@ loadMovies().then(() => {
   applyList(cached || []);
   if (cached) { haveSeatData = true; seatStatus = "ok"; }
   render();
+  if (route.view === "claim") return openLink(route.code).then(loadSeats);
   return loadSeats();
 });
 })();
