@@ -789,6 +789,7 @@
    "auditorium": "",
    "row": "I",
    "seats": [
+    9,
     10,
     11,
     12,
@@ -798,7 +799,7 @@
     16,
     17
    ],
-   "ghostLeft": 9,
+   "ghostLeft": 8,
    "aisleRight": true,
    "map": {
     "pitch": 24.73,
