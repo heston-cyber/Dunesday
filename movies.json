@@ -789,9 +789,6 @@
    "auditorium": "",
    "row": "I",
    "seats": [
-    7,
-    8,
-    9,
     10,
     11,
     12,
@@ -801,6 +798,7 @@
     16,
     17
    ],
+   "ghostLeft": 9,
    "aisleRight": true,
    "map": {
     "pitch": 24.73,
@@ -1176,7 +1174,7 @@
    "tagline": "Opening weekend",
    "ghost": "Doomsday",
    "trailer": "irVNGjRFZGk",
-   "aisleLeft": true
+   "aisleLeft": false
   }
  ]
 }
